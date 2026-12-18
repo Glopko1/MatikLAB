@@ -214,6 +214,12 @@ function recordDaily() {
   const k = dayKey();
   stats.days[k] = (stats.days[k] || 0 )+ 1;
 }
+function setMarkupIfChanged(el, markup) {
+  if (el._matikMarkup !== markup) {
+    el.innerHTML = markup;
+    el._matikMarkup = markup;
+  }
+}
 function updateFlame(n, days) {
   const el = $('dailyFlame');
   if (!el)return;
@@ -229,11 +235,11 @@ function updateFlame(n, days) {
   $('flameBest').textContent = best;
   el.classList.toggle('active', n > 0);
   $('streakStatus').textContent = days[dayKey()] ? 'Dnes máš splněno.' : 'Dnes zatím bez vyřešené úlohy.';
-  $('flameWeek').innerHTML = Array.from({length: 7}, (_, j) => {
+  setMarkupIfChanged($('flameWeek'), Array.from({length: 7}, (_, j) => {
     const off = j - 6, d = new Date();
     d.setDate(d.getDate() + off);
     return `<div class="week-day ${days[dayKey(off)]?'done':''}"><b>${days[dayKey(off)]?'✓':'·'}</b><small>${['Ne','Po','Út','St','Čt','Pá','So'][d.getDay()]}</small></div>`
-  }).join('');
+  }).join(''));
 }
 let lastDailyKey = '';
 function renderDaily() {
@@ -250,12 +256,12 @@ function renderDaily() {
   $('dayStreak').textContent = n;
   updateFlame(n, days);
   $('dashboardGrade').textContent = $('grade').value + '. ROČNÍK';
-  $('weekActivity').innerHTML = Array.from({length: 7}, (_, j) => {
+  setMarkupIfChanged($('weekActivity'), Array.from({length: 7}, (_, j) => {
     const off = j - 6, d = new Date();
     d.setDate(d.getDate() + off);
     const count = days[dayKey(off)] || 0;
     return `<div class="week-day ${count?'done':''}" title="${count} správně"><b>${count?'✓':'·'}</b><small>${['Ne','Po','Út','St','Čt','Pá','So'][d.getDay()]}</small></div>`
-  }).join('');
+  }).join(''));
 }
 function setProgress(el, value) {
   const fraction = Math.max(0, Math.min(1, parseFloat(value) / 100 || 0));
@@ -1117,12 +1123,13 @@ showPage('home');
   function stop(a) {
     if (a) {
       a.face.style.removeProperty('transform');
-      a.el.style.removeProperty('--card-lean')
+      a.el.style.removeProperty('transform')
     }
   }
   function reset() {
     if (frame)cancelAnimationFrame(frame);
     frame = 0;
+    lastFrameTime = 0;
     stop(active);
     stop(previous);
     active = previous = pending = null;
@@ -1143,7 +1150,7 @@ showPage('home');
     if (pending) {
       const {x, y, target} = pending;
       pending = null;
-      const el = target;
+      const el = target instanceof Element ? target.closest(selector) : null;
       if (el !== active?.el) {
         if (previous?.el === el) {
           const old = active;
@@ -1187,7 +1194,7 @@ showPage('home');
       if (a.lastTransform !== tr) {
         a.face.style.transform = tr;
         const roll = Math.max(-1, Math.min(1, -a.ry * .25 - a.rx * .14));
-        a.el.style.setProperty('--card-lean', angle > .001 ? `rotate(${roll.toFixed(3)}deg) skewX(${(a.rx*.16).toFixed(3)}deg)` : 'none');
+        a.el.style.setProperty('transform', angle > .001 ? `rotate(${roll.toFixed(3)}deg) skewX(${(a.rx*.16).toFixed(3)}deg)` : 'none', 'important');
         a.lastTransform = tr;
       }
       if (a === previous && d < .025) {
@@ -1199,14 +1206,12 @@ showPage('home');
   }
   document.addEventListener('pointermove', e => {
     if (e.pointerType !== 'mouse' || !enabled() || performance.now() < quiet)return;
-    const target = e.target instanceof Element ? e.target.closest(selector) : null;
-    if (!target && !active)return;
-    pending = {x: e.clientX, y: e.clientY, target};
+    pending = {x: e.clientX, y: e.clientY, target: e.target};
     schedule();
   }, {passive: true});
   function suspend() {
     quiet = performance.now() + 160;
-    reset();
+    if (frame || active || previous || pending)reset();
   }
   document.addEventListener('pointerout', e => {
     if (!e.relatedTarget)reset();
