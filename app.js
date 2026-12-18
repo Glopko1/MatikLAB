@@ -290,6 +290,11 @@ function renderStats() {
   $('levelText').textContent = `${prog}/100 XP do další úrovně`;
 }
 function showPage(name) {
+  const next = $(name + 'Page');
+  const previous = document.querySelector('.page:not(.hidden)');
+  if (name === 'geometryLab')initGeometryLab();
+  if (name === 'practice')initScratchPaper();
+  if (previous?.id === 'guidePage' && previous !== next)stopSketch();
   const gradeNow = $('grade').value;
   if (name === 'guide' && guideFor !== gradeNow) {
     renderGradeLessons();
@@ -303,14 +308,12 @@ function showPage(name) {
   window.dispatchEvent(new Event('matik-page-change'));
   if (name !== 'practice')cancelFinale();
   if (name !== 'practice' && window.stopPracticeClock)window.stopPracticeClock();
-  const previous = document.querySelector('.page:not(.hidden)');
-  if (previous !== $(name + 'Page')) {
+  if (previous !== next) {
     previous?.classList.add('hidden');
-    $(name + 'Page').classList.remove('hidden')
+    next.classList.remove('hidden')
   }
   document.querySelectorAll('.nav button').forEach(b => b.classList.toggle('active', b.dataset.page ===( name === 'topic' || name === 'practice' ? 'training' : name)));
   if (name === 'progress')renderStats();
-  const next = $(name + 'Page');
   if (previous !== next && document.documentElement.dataset.motion) {
     matikAnimate(next, 'mat-enter');
   }
@@ -331,9 +334,10 @@ $('grade').onchange = () => {
   window.scrollTo({top: 0, behavior: 'instant'});
   if (wasHome)matikAnimate($('homePage'), 'mat-enter');
 };
+const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
 function motionAllowed() {
   const d = document.documentElement.dataset;
-  return d.motion !== 'off' && d.eco !== 'on' && !matchMedia('(prefers-reduced-motion: reduce)').matches;
+  return d.motion !== 'off' && d.eco !== 'on' && !reducedMotion.matches;
 }
 const pageMotion = new Set();
 window.addEventListener('matik-settings', () => {
@@ -366,18 +370,27 @@ function animateOnce(el, frames, duration = 360, delay = 0, group = pageMotion) 
 function matikAnimate(el, cls) {
   clearPageMotion();
   if (!motionAllowed())return;
-  // Don't allocate a giant animated layer for a long explanation or settings page.
-  const limit = innerHeight * 1.35;
+  // Animate bounded visible regions, never a whole scrolling page.
+  const heightLimit = innerHeight * .85;
+  const areaLimit = innerWidth * innerHeight * .72;
   const targets = [];
   const visit = node => {
-    if (targets.length >= 10 || node.hidden || node.classList.contains('hidden'))return;
+    if (targets.length >= 8 || node.hidden || node.classList.contains('hidden'))return;
     const r = node.getBoundingClientRect();
-    if (r.bottom < 0 || r.top > innerHeight + 30 || r.height === 0)return;
-    if (r.height > limit && node.children.length) {
-      for (const child of node.children)visit(child);
-    } else targets.push(node);
+    if (r.bottom < 0 || r.top > innerHeight + 30 || !r.width || !r.height)return;
+    if (r.height <= heightLimit && r.width * r.height <= areaLimit) {
+      targets.push(node);
+    } else if (node instanceof HTMLElement && !node.matches('button,svg,canvas')) {
+      for (const child of node.children) {
+        if (targets.length >= 8)break;
+        visit(child);
+      }
+    }
   };
-  visit(el);
+  for (const child of el.children) {
+    if (targets.length >= 8)break;
+    visit(child);
+  }
   targets.forEach((node, i) => animateOnce(node, [{opacity: .18, transform: 'translate3d(0,7px,0)'}, {opacity: 1, transform: 'none'}], 460, Math.min(i * 18, 72)));
 }
 function openTopic(id) {
@@ -1158,8 +1171,8 @@ showPage('home');
     if (pending) {
       const {x, y, target} = pending;
       pending = null;
-      const el = target instanceof Element ? target.closest(selector) : null;
-      if (el !== active?.el) {
+      const el = target;
+      if (el !== (active?.el ?? null)) {
         if (previous?.el === el) {
           const old = active;
           active = previous;
@@ -1212,20 +1225,32 @@ showPage('home');
     }
     if (moving || pending)schedule();
   }
-  document.addEventListener('pointermove', e => {
-    if (e.pointerType !== 'mouse' || !enabled() || performance.now() < quiet)return;
-    if (!active && !previous && !pending && !(e.target instanceof Element && e.target.closest(selector))) return;
-    pending = {x: e.clientX, y: e.clientY, target: e.target};
-    schedule();
-  }, {passive: true});
+  for (const grid of [$('homeTopics'), $('skillGrid')]) {
+    grid.addEventListener('pointermove', e => {
+      if (e.pointerType !== 'mouse' || !enabled() || performance.now() < quiet)return;
+      const el = e.target instanceof Element ? e.target.closest(selector) : null;
+      if (!el && !active && !pending)return;
+      if (el && pageMotion.size)finishPageEntrance();
+      pending = {x: e.clientX, y: e.clientY, target: el};
+      schedule();
+    }, {passive: true});
+    grid.addEventListener('pointerleave', () => {
+      if (!active && !pending)return;
+      pending = {x: 0, y: 0, target: null};
+      schedule();
+    }, {passive: true});
+  }
   function suspend() {
     quiet = performance.now() + 160;
     if (frame || active || previous || pending)reset();
   }
-  document.addEventListener('pointerout', e => {
-    if (!e.relatedTarget)reset();
-  }, {passive: true});
+  window.addEventListener('wheel', suspend, {passive: true, capture: true});
+  window.addEventListener('touchmove', suspend, {passive: true, capture: true});
   window.addEventListener('scroll', suspend, {passive: true, capture: true});
+  window.addEventListener('matik-page-change', suspend);
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden)reset();
+  });
   window.addEventListener('resize', reset);
   window.addEventListener('blur', reset);
   window.addEventListener('matik-settings', reset);
@@ -1272,18 +1297,24 @@ for (const type of ['copy', 'cut', 'contextmenu', 'dragstart'])document.addEvent
   } catch (e) {}
   let appliedBg = {...bg};
   const bgVars = {c1: '--gl1', c2: '--gl2', c3: '--gl3', base: '--bg', angle: '--bg-angle', strength: '--bg-strength'};
+  let previewSignature = '';
   function paintBg(previewOnly = false) {
     if (!previewOnly)for (const [k, v] of Object.entries(bgVars)) {
-      const value = appliedBg[k] +( k === 'angle' ? 'deg' : k === 'strength' ? '%' : '');
-      if (prefs.theme === 'custom')root.style.setProperty(v, value); else root.style.removeProperty(v)
+      const value = prefs.theme === 'custom' ? appliedBg[k] +( k === 'angle' ? 'deg' : k === 'strength' ? '%' : '') : '';
+      if (root.style.getPropertyValue(v) !== value) {
+        if (value)root.style.setProperty(v, value); else root.style.removeProperty(v)
+      }
     }
+    const key = JSON.stringify(bg);
+    if (previewSignature === key)return;
+    previewSignature = key;
     document.getElementById('bg-preview').style.background = `radial-gradient(ellipse at 5% 0%,color-mix(in srgb,${bg.c1} ${bg.strength}%,transparent),transparent 58%),radial-gradient(ellipse at 95% 35%,color-mix(in srgb,${bg.c2} ${bg.strength}%,transparent),transparent 58%),linear-gradient(${bg.angle}deg,${bg.base},color-mix(in srgb,${bg.c3} ${bg.strength}%,${bg.base}))`;
     document.getElementById('bg-angle-value').textContent = bg.angle + '°';
     document.getElementById('bg-strength-value').textContent = bg.strength + ' %'
   }
   function syncBg() {
     for (const k of Object.keys(bg))document.getElementById('bg-' + k).value = bg[k];
-    paintBg()
+    paintBg(true)
   }
   function saveBg() {
     try {
@@ -1382,21 +1413,28 @@ for (const type of ['copy', 'cut', 'contextmenu', 'dragstart'])document.addEvent
     }
   }
   function commit(save, blend) {
-    const prev = themeInitialized ? getComputedStyle(document.body, '::before').backgroundImage : null;
-    const prevColor = themeInitialized ? getComputedStyle(document.body, '::before').backgroundColor : null;
-    root.dataset.theme = prefs.theme;
+    let prev, prevColor;
+    const fading = blend && themeInitialized && motionAllowed();
+    if (fading) {
+      const previousStyle = getComputedStyle(document.body, '::before');
+      prev = previousStyle.backgroundImage;
+      prevColor = previousStyle.backgroundColor;
+    }
+    if (root.dataset.theme !== prefs.theme)root.dataset.theme = prefs.theme;
     paintBg();
     for (const k of keys) {
-      root.dataset[k] = prefs[k] ? 'on' : 'off';
+      const value = prefs[k] ? 'on' : 'off';
+      if (root.dataset[k] !== value)root.dataset[k] = value;
       const el = document.getElementById('pref-' + k);
       el.checked = prefs[k];
       el.disabled = (k === 'tilt' || k === 'motion' )&& prefs.eco;
     }
     document.querySelectorAll('[data-color]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.color === prefs.theme)));
     window.dispatchEvent(new Event('matik-settings'));
-    const nextStyle = getComputedStyle(document.body, '::before');
-    if (!motionAllowed())document.querySelectorAll('.theme-crossfade,.preview-fade').forEach(x => x.remove());
-    if (blend && themeInitialized && motionAllowed() &&( prev !== nextStyle.backgroundImage || prevColor !== nextStyle.backgroundColor)) {
+    const allowMotion = motionAllowed();
+    if (!allowMotion)document.querySelectorAll('.theme-crossfade,.preview-fade').forEach(x => x.remove());
+    const nextStyle = fading && allowMotion ? getComputedStyle(document.body, '::before') : null;
+    if (nextStyle && (prev !== nextStyle.backgroundImage || prevColor !== nextStyle.backgroundColor)) {
       const layer = document.createElement('div');
       layer.className = 'theme-crossfade';
       layer.setAttribute('aria-hidden', 'true');
@@ -1434,12 +1472,15 @@ for (const type of ['copy', 'cut', 'contextmenu', 'dragstart'])document.addEvent
   });
   apply()
 })();
-(() => {
+function initGeometryLab() {
+  if (initGeometryLab.ready)return;
+  initGeometryLab.ready = true;
   const paper = $('geoPaper'), ink = $('geoInk'), preview = $('geoPreview'), help = $('geoHelp'), measure = $('geoMeasure'), ns = 'http://www.w3.org/2000/svg';
   const tools = geometryTools;
   let mode = 'segment', points = [], stroke = null, history = [], future = [], objects = [];
   const CM = 40, MM = CM / 10;
-  const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y), fmt = n => n.toLocaleString('cs-CZ', {minimumFractionDigits: 1, maximumFractionDigits: 2}), lengthText = d => fmt(d / CM) + ' cm (' + fmt(d / MM) + ' mm)';
+  const fmt = new Intl.NumberFormat('cs-CZ', {minimumFractionDigits: 1, maximumFractionDigits: 2}).format;
+  const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y), lengthText = d => fmt(d / CM) + ' cm (' + fmt(d / MM) + ' mm)';
   function el(tag, attrs, parent) {
     let e = document.createElementNS(ns, tag);
     for (const [k, v] of Object.entries(attrs))e.setAttribute(k, v);
@@ -1518,21 +1559,27 @@ for (const type of ['copy', 'cut', 'contextmenu', 'dragstart'])document.addEvent
         label(g, {x: (a.x + b.x )/ 2 + 5, y: (a.y + b.y )/ 2 - 8}, lengthText(d), col);
         if (live) {
           let n = Math.min(200, Math.floor(d / MM));
+          let ticks = '';
           for (let i = 0; i <= n; i++) {
-            let p = {x: a.x + dx * i * MM, y: a.y + dy * i * MM};
-            let h = i % 10 ? 5 : 12;
-            line(g, p, {x: p.x - dy * h, y: p.y + dx * h}, '#718096', 1)
+            const x = a.x + dx * i * MM, y = a.y + dy * i * MM;
+            const h = i % 10 ? 5 : 12;
+            ticks += `M${x} ${y}L${x-dy*h} ${y+dx*h}`;
           }
+          el('path', {d: ticks, fill: 'none', stroke: '#718096', 'stroke-width': 1, 'stroke-linecap': 'round'}, g);
         }
       }
     }
   }
+  let renderedObjects = [];
   function render() {
-    ink.replaceChildren();
-    objects.forEach((o, i) => {
-      let g = el('g', {'data-object': i}, ink);
-      draw(g, o)
-    });
+    let common = 0;
+    while (common < renderedObjects.length && common < objects.length && renderedObjects[common] === objects[common])common++;
+    while (ink.children.length > common)ink.lastElementChild.remove();
+    for (let i = common; i < objects.length; i++) {
+      const g = el('g', {'data-object': i}, ink);
+      draw(g, objects[i]);
+    }
+    renderedObjects = objects;
     $('geoUndo').disabled = !history.length;
     $('geoRedo').disabled = !future.length
   }
@@ -1712,6 +1759,7 @@ for (const type of ['copy', 'cut', 'contextmenu', 'dragstart'])document.addEvent
     }
   }
   paper.addEventListener('pointermove', e => {
+    if (!stroke && !points.length && !['circle', 'ruler', 'angle'].includes(mode))return;
     geoPending = e;
     if (!geoFrame)geoFrame = requestAnimationFrame(flushGeo);
   }, {passive: true});
@@ -1726,8 +1774,14 @@ for (const type of ['copy', 'cut', 'contextmenu', 'dragstart'])document.addEvent
     }
   });
   paper.addEventListener('pointercancel', cancel);
+  window.addEventListener('matik-page-change', () => {
+    if (geoFrame)cancelAnimationFrame(geoFrame);
+    geoFrame = 0;
+    geoPending = null;
+    lastGeoPoint = null;
+  });
   document.addEventListener('keydown', e => {
-    if (e.key === 'Escape')cancel()
+    if (e.key === 'Escape' && !$('geometryLabPage').classList.contains('hidden'))cancel()
   });
   $('geoUndo').onclick = () => {
     cancel();
@@ -1818,7 +1872,7 @@ for (const type of ['copy', 'cut', 'contextmenu', 'dragstart'])document.addEvent
   taskRender();
   select(mode);
   render()
-})();
+}
 (() => {
   const b = document.getElementById('dailyFlame'), p = document.getElementById('streakDetail');
   p.hidden = false;
@@ -1897,10 +1951,15 @@ for (const type of ['copy', 'cut', 'contextmenu', 'dragstart'])document.addEvent
       ['--sidebar-width', c.gridTemplateColumns.split(' ')[0]],
       ['--sticky-header-height', Math.ceil(header.getBoundingClientRect().height) + 'px']])if (style.getPropertyValue(k) !== v)style.setProperty(k, v)
   }
+  let frame = 0;
+  function queueSync() {
+    if (frame)return;
+    frame = requestAnimationFrame(() => { frame = 0; sync(); });
+  }
   sync();
-  window.addEventListener('resize', sync);
+  window.addEventListener('resize', queueSync, {passive: true});
   if (window.ResizeObserver) {
-    const ro = new ResizeObserver(sync);
+    const ro = new ResizeObserver(queueSync);
     ro.observe(header)
   }
 })();
@@ -2192,10 +2251,12 @@ for (const type of ['copy', 'cut', 'contextmenu', 'dragstart'])document.addEvent
   });
   window.addEventListener('resize', queuePlace, {passive: true});
   window.addEventListener('scroll', e => {
-    if (!picker.contains(e.target instanceof Node ? e.target : document))queuePlace();
+    if (active && !picker.contains(e.target instanceof Node ? e.target : document))queuePlace();
   }, {passive: true, capture: true});
 })();
-(() => {
+function initScratchPaper() {
+  if (initScratchPaper.ready)return;
+  initScratchPaper.ready = true;
   const by = id => document.getElementById(id), p = by('scratchPanel'), t = by('scratchToggle'), c = by('scratchCanvas'), ctx = c.getContext('2d');
   let strokes = [], active = null, erase = false, raf = 0;
   const cache = document.createElement('canvas'), base = cache.getContext('2d');
@@ -2239,7 +2300,7 @@ for (const type of ['copy', 'cut', 'contextmenu', 'dragstart'])document.addEvent
     if (active)paint(ctx, active)
   }
   function draw() {
-    if (!raf)raf = requestAnimationFrame(render)
+    if (!p.hidden && !$('practicePage').classList.contains('hidden') && !raf)raf = requestAnimationFrame(render)
   }
   function point(e, r = c.getBoundingClientRect()) {
     return [(e.clientX - r.left )/ r.width, (e.clientY - r.top )/ r.height]
@@ -2287,11 +2348,11 @@ for (const type of ['copy', 'cut', 'contextmenu', 'dragstart'])document.addEvent
       draw()
     }
   });
-  new ResizeObserver(draw).observe(c);
+  if (window.ResizeObserver)new ResizeObserver(draw).observe(c);
   window.resetScratchPaper = () => {
     strokes = [];
     active = null;
     invalidate();
     if (!p.hidden)draw()
   };
-})();
+}
