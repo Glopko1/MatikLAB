@@ -346,6 +346,14 @@ function clearPageMotion() {
   for (const a of pageMotion)a.cancel();
   pageMotion.clear();
 }
+// Release temporary entrance layers as soon as the user starts scrolling.
+function finishPageEntrance() {
+  if (!pageMotion.size) return;
+  clearPageMotion();
+}
+window.addEventListener('wheel', finishPageEntrance, {passive: true, capture: true});
+window.addEventListener('touchmove', finishPageEntrance, {passive: true, capture: true});
+window.addEventListener('scroll', finishPageEntrance, {passive: true, capture: true});
 function animateOnce(el, frames, duration = 360, delay = 0, group = pageMotion) {
   if (!motionAllowed() || !el || !el.animate)return null;
   const a = el.animate(frames, {duration, delay, easing: 'cubic-bezier(.22,.75,.25,1)', fill: 'backwards'});
@@ -1206,6 +1214,7 @@ showPage('home');
   }
   document.addEventListener('pointermove', e => {
     if (e.pointerType !== 'mouse' || !enabled() || performance.now() < quiet)return;
+    if (!active && !previous && !pending && !(e.target instanceof Element && e.target.closest(selector))) return;
     pending = {x: e.clientX, y: e.clientY, target: e.target};
     schedule();
   }, {passive: true});
